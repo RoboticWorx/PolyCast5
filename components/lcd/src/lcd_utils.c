@@ -49,8 +49,7 @@
 #include "lora_task.h"
 #include "espnow_task.h"
 #include "ai_utils.h"
-#include "lora_meshtastic_portal.h" // lora_meshtastic_portal_enabled_load_nvs
-#include "lora_meshtastic.h"        // g_meshtastic_mode, lora_meshtastic_listen_stop
+#include "lora_mesh.h"              // g_lora_mesh_mode, lora_mesh_mode_load_nvs, lora_mesh_listen_stop
 #include "ir_exp_task.h"            // ir_exp_task_park
 
 #define DRAW_LINES 20
@@ -252,10 +251,10 @@ void lcd_device_sleep(void)
     // Wait for Wi-Fi to shut off if on
     xSemaphoreTake(xWifiCanSleepSemaphore, pdMS_TO_TICKS(1000));
 
-    lora_task_abort_pending(); // Cancel any in-flight LoRa retries and idle the radio (no-op in Meshtastic mode)
+    lora_task_abort_pending(); // Cancel any in-flight LoRa retries and idle the radio (no-op with a LoRa mesh active)
 
-    // In Meshtastic mode abort_pending() above is a no-op, so this is the ONLY path that idles the radio before sleep
-    lora_meshtastic_listen_stop();
+    // With a LoRa mesh active abort_pending() above is a no-op, so this is the ONLY path that idles the radio before sleep
+    lora_mesh_listen_stop();
 
     // Park the IR expansion module (~29 mA) before the bus is locked
     ir_exp_task_park();
@@ -338,7 +337,7 @@ void lcd_device_sleep(void)
         }
     }
 
-    lora_task_resume_after_sleep(); // Re-arm LoRa RX (Meshtastic continuous RX) after sleep
+    lora_task_resume_after_sleep(); // Re-arm LoRa RX (mesh continuous RX) after sleep
 
     lcd_panel_wake(); // Wake up ST7789
 
@@ -391,10 +390,10 @@ void lcd_device_deep_sleep(void)
     // Wait for Wi-Fi to shut off if on
     xSemaphoreTake(xWifiCanSleepSemaphore, pdMS_TO_TICKS(1000));
 
-    lora_task_abort_pending(); // Cancel any in-flight LoRa retries and idle the radio (no-op in Meshtastic mode)
+    lora_task_abort_pending(); // Cancel any in-flight LoRa retries and idle the radio (no-op with a LoRa mesh active)
 
-    // In Meshtastic mode abort_pending() above is a no-op, so this is the ONLY path that idles the radio before sleep
-    lora_meshtastic_listen_stop();
+    // With a LoRa mesh active abort_pending() above is a no-op, so this is the ONLY path that idles the radio before sleep
+    lora_mesh_listen_stop();
 
     // Park the IR expansion module (~29 mA) while the bus is still free
     ir_exp_task_park();
@@ -1899,31 +1898,31 @@ static void go_to_page_from_hotkey(ui_menu_t *ui_menu)
     }
 }
 
-// LoRa hotkeys only work in PCP LoRa mode, if Meshtastic: deny
-static bool lora_hotkey_blocked_by_meshtastic(void)
+// LoRa hotkeys only work in PCP LoRa mode, if a LoRa mesh owns the radio: deny
+static bool lora_hotkey_blocked_by_mesh(void)
 {
-    if (!g_meshtastic_mode) {
-        return false; // Meshtastic NOT enabled, allow
+    if (g_lora_mesh_mode == LORA_MESH_OFF) {
+        return false; // No LoRa mesh, allow
     }
 
     lv_obj_t *lbl = lv_label_create(ACTIVE_SCR);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lcd_format_label(lbl, "Meshtastic must be\ndisabled first!", user_secondary_color,
+    lcd_format_label(lbl, "LoRa mesh must be\ndisabled first!", user_secondary_color,
                      &lv_font_montserrat_20, LV_ALIGN_CENTER, 0, 0);
     lv_timer_handler();
     vTaskDelay(pdMS_TO_TICKS(1000));
     lv_obj_delete(lbl);
     lcd_clear_pending_inputs = true;
 
-    return true; // Meshtastic enabled, deny
+    return true; // LoRa mesh active, deny
 }
 
 // Fire hotkey idx: send its LoRa / ESP-NOW / IR command, or go to its page. False if nothing is bound
 static bool home_fire_hotkey(ui_menu_t *ui_menu, uint8_t idx)
 {
     /* Check for commands */
-    if (hotkey_cmd.has_lora[idx]) { // LoRa cmd; shows a notice and skips if Meshtastic owns the radio
-        if (!lora_hotkey_blocked_by_meshtastic()) {
+    if (hotkey_cmd.has_lora[idx]) { // LoRa cmd; shows a notice and skips if a LoRa mesh owns the radio
+        if (!lora_hotkey_blocked_by_mesh()) {
             // RGB indicator
             uint8_t rgb_state = RGB_BLINK_TEAL;
             xQueueSend(xLEDQueue, &rgb_state, portMAX_DELAY);
@@ -2716,9 +2715,8 @@ void lcd_lora_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_men
             
             return;
         } else { // Else we're good to add another
-            // Check if Meshtastic is enabled
-            bool meshtastic_enabled = lora_meshtastic_portal_enabled_load_nvs();
-            if (meshtastic_enabled) {
+            // PolyPlugs need PCP: deny while a LoRa mesh is enabled
+            if (lora_mesh_mode_load_nvs() != LORA_MESH_OFF) {
                 // Hide LoRa menu
                 lv_obj_add_flag(lora_menu->main_list, LV_OBJ_FLAG_HIDDEN);
 
@@ -2729,7 +2727,7 @@ void lcd_lora_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_men
 
                 lv_obj_t *lbl = lv_label_create(ACTIVE_SCR);
                 lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-                lcd_format_label(lbl, "Meshtastic must be\ndisabled first!", user_secondary_color,
+                lcd_format_label(lbl, "LoRa mesh must be\ndisabled first!", user_secondary_color,
                                 &lv_font_montserrat_20, LV_ALIGN_CENTER, 0, 0);
                 lv_timer_handler();
                 vTaskDelay(pdMS_TO_TICKS(1000));
@@ -2745,7 +2743,7 @@ void lcd_lora_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_men
                 lv_obj_remove_flag(ui_menu->arrow_bot, LV_OBJ_FLAG_HIDDEN);
 
                 lv_timer_handler();
-            } else { // Meshtastic disabled, can add a PolyPlug
+            } else { // No LoRa mesh, can add a PolyPlug
                 // Disconnect from Wi-Fi if connected
                 xEventGroupSetBits(xWifiEventGroup, WIFI_DISCONNECT_BIT);
                 
@@ -2759,18 +2757,17 @@ void lcd_lora_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_men
                 ui_menu->page = LORA_ADD_PAGE;
             }
         }
-    } else if (ui_btns->select_btn == 1 && lora_menu->index == 1) { // Meshtastic selected
+    } else if (ui_btns->select_btn == 1 && lora_menu->index == 1) { // Mesh selected
         // Disconnect from Wi-Fi if connected (the portal takes over the radio as a SoftAP)
         xEventGroupSetBits(xWifiEventGroup, WIFI_DISCONNECT_BIT);
 
         // Hide LoRa menu
         lv_obj_add_flag(lora_menu->main_list, LV_OBJ_FLAG_HIDDEN);
 
-        // Switch to Meshtastic info/portal page
-        ui_menu->page = LORA_MESHTASTIC_PAGE;
+        // Switch to LoRa mesh select/portal page
+        ui_menu->page = LORA_MESH_PAGE;
     } else if (ui_btns->select_btn == 1) { // PolyPlug selected
-        bool meshtastic_enabled = lora_meshtastic_portal_enabled_load_nvs();
-        if (meshtastic_enabled) {
+        if (lora_mesh_mode_load_nvs() != LORA_MESH_OFF) {
             // Hide LoRa menu
             lv_obj_add_flag(lora_menu->main_list, LV_OBJ_FLAG_HIDDEN);
 
@@ -2782,7 +2779,7 @@ void lcd_lora_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_men
             // User notice
             lv_obj_t *lbl_rst = lv_label_create(ACTIVE_SCR);
             lv_obj_set_style_text_align(lbl_rst, LV_TEXT_ALIGN_CENTER, 0);
-            lcd_format_label(lbl_rst, "Meshtastic must be\ndisabled first!", user_secondary_color,
+            lcd_format_label(lbl_rst, "LoRa mesh must be\ndisabled first!", user_secondary_color,
                      &lv_font_montserrat_20, LV_ALIGN_CENTER, 0, 0);
             lv_timer_handler();
             vTaskDelay(pdMS_TO_TICKS(1000));
@@ -2796,7 +2793,7 @@ void lcd_lora_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_men
 
             // Show LoRa menu
             lv_obj_remove_flag(lora_menu->main_list, LV_OBJ_FLAG_HIDDEN);
-        } else { // Meshtastic disabled, can use PCP
+        } else { // No LoRa mesh, can use PCP
             // Hide LoRa menu
             lv_obj_add_flag(lora_menu->main_list, LV_OBJ_FLAG_HIDDEN);
             

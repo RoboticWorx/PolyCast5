@@ -42,17 +42,21 @@ void lora_task_post_ack(uint8_t ack_state);
 /**
  * @brief Abort any pending LoRa transaction and reset radio to standby.
  *        Call before light sleep so the task doesn't wake up in a stale state.
+ *        No-op while a LoRa mesh owns the radio (use lora_mesh_listen_stop()).
  */
 void lora_task_abort_pending(void);
 
 /**
  * @brief Restore the radio after returning from light sleep.
- *        In Meshtastic mode this is a defensive re-arm. In PCP mode the radio rests in standby
- *        between commands, so there is nothing to re-arm.
+ *        With a LoRa mesh active this is a defensive re-arm (lora_mesh_resume_rx()). In PCP
+ *        mode the radio rests in standby between commands, so there is nothing to re-arm.
  */
 void lora_task_resume_after_sleep(void);
 
-// Function to create the LoRa task
+/**
+ * @brief Set g_lora_mesh_mode from NVS and create the LoRa task (8 KiB stack for
+ *        MeshCore, else 3 KiB). NVS must be initialised first.
+ */
 void lora_task_create(void);
 
 #endif // LORA_TASK_H

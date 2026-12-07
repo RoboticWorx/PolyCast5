@@ -151,7 +151,7 @@ enum {
     GAMES_DOOM_PAGE,
 
     // Append pages to end here-on-out not to break NVS, and never remove one
-    LORA_MESHTASTIC_PAGE,
+    LORA_MESH_PAGE,
     SETTINGS_LORA_SF_PAGE,
     SETTINGS_LORA_REGION_PAGE,
     BLUETOOTH_BLE_FLOOD_PAGE,

@@ -5,7 +5,7 @@
 
 #include "esp_err.h"
 
-// Static (non-user) menu entries occupying the first slots: "Add PolyPlug", "Meshtastic"
+// Static (non-user) menu entries occupying the first slots: "Add PolyPlug", "Mesh: <mode>"
 #define LORA_NUM_STATIC_OPTS 2
 #define MAX_LORA_OPTIONS 52 // - LORA_NUM_STATIC_OPTS for the static entries (50 user plugs)
 #define MAX_LORA_SUBMENU_OPTIONS 6 // SEND, LOOP, PLAN, AWAY, EDIT, DEL
@@ -181,13 +181,14 @@ void lcd_lora_update_plan_menu(lora_plan_menu_t *lora_plan_menu);
 void lcd_lora_add_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_menu);
 
 /**
- * @brief Opens the 'PolyCast5-Meshtastic' Wi-Fi portal page
+ * @brief Mesh page: picks Off / MeshCore / Meshtastic (saved on RIGHT, then restarts)
+ *        and, with a mesh active, opens its Wi-Fi chat portal
  *
  * @param [in] ui_btns UI input structure
  * @param [in] ui_menu UI menu structure
  * @param [in] lora_menu LoRa menu structure
  */
-void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_menu);
+void lcd_lora_mesh_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_menu);
 
 /**
  * @brief Takes user input to create a name for/rename a designated PolyPlug

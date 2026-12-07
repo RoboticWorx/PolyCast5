@@ -316,8 +316,8 @@ static void lcd_task(void *pvParameters)
                 case LORA_ADD_PAGE:
                     lcd_lora_add_page(&ui_btns, &ui_menu, &lora_menu);
                     break;
-                case LORA_MESHTASTIC_PAGE:
-                    lcd_lora_meshtastic_page(&ui_btns, &ui_menu, &lora_menu);
+                case LORA_MESH_PAGE:
+                    lcd_lora_mesh_page(&ui_btns, &ui_menu, &lora_menu);
                     dont_sleep_on_this_page = true;
                     break;
                 case LORA_NAME_PAGE:

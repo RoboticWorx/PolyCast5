@@ -2,17 +2,16 @@
   "configurations": [
     {
       "name": "ESP-IDF",
-      "compilerPath": "${config:idf.toolsPathWin}\\tools\\xtensa-esp-elf\\esp-15.2.0_20251204\\xtensa-esp-elf\\bin\\xtensa-esp32-elf-gcc.exe",
-      "compileCommands": "${config:idf.buildPathWin}/compile_commands.json",
+      "compilerPath": "C:\\Espressif\\tools\\riscv32-esp-elf\\esp-15.2.0_20251204\\riscv32-esp-elf\\bin\\riscv32-esp-elf-gcc.exe",
+      "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+      "intelliSenseMode": "gcc-x86",
       "includePath": [
-        //"${config:idf.espIdfPath}/components/**",
-        "${config:idf.espIdfPathWin}/components/**",
+        "${config:idf.currentSetup}/components/**",
         "${workspaceFolder}/**"
       ],
       "browse": {
         "path": [
-          //"${config:idf.espIdfPath}/components",
-          "${config:idf.espIdfPathWin}/components",
+          "${config:idf.currentSetup}/components",
           "${workspaceFolder}"
         ],
         "limitSymbolsToIncludedHeaders": true

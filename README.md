@@ -42,8 +42,8 @@ You can find some relevant links below:
   * Use [ESP-NOW](https://www.espressif.com/en/solutions/low-power-solutions/esp-now) to send instant, optionally-encrypted commands to custom Arduino-compatible ESP32 builds. The perfect universal remote for any custom projects you may build.
 * **Offline password manager** - [_tutorial_](https://polycast5.com/blogs/docs/offline-password-manager-ai-keyboard)
   * Save your logins securely on-device, then autofill them on any computer or phone over Bluetooth. No cloud, no browser extension, no Wi-Fi. Just ask and let your password get autotyped, all under 6 seconds.
-* **Meshtastic messenger**
-  * Join the the open-source [Meshtastic](https://meshtastic.org/) LoRa mesh network for long-range communication without the need for internet, Wi-Fi, or any subscriptions. PolyCast5 talks to real Meshtastic nodes while hosting an easy-to-use chat portal.
+* **LoRa mesh messenger**
+  * Join the open-source [Meshtastic](https://meshtastic.org/) or [MeshCore](https://github.com/meshcore-dev/meshcore) LoRa mesh networks for long-range communication without the need for internet, Wi-Fi, or any subscriptions. PolyCast5 talks to real nodes on public and private/custom channels, sends MeshCore direct messages, and hosts an easy-to-use browser chat portal.
 * **Infrared remote**
   * Save and replay infrared signals for TVs, air conditioners, lamps, or anything else. Learning is protocol-agnostic (raw capture), and captures are organized into multiple on-device virtual remotes.
 * **Games**
@@ -77,7 +77,7 @@ PolyCast5 is task-based: `main` brings up the hardware, then spawns one FreeRTOS
   * `gpio` - Runs `gpio_task`: polls the TCA9535 I2C GPIO expander for button events, drives the haptic motor and RGB LED, reads the battery ADC, and samples the LIS2DH12 accelerometer and MMC5603 magnetometer.
   * `infrared` - Runs `infrared_task`: captures and replays raw IR waveforms through the RMT peripheral (38 kHz carrier) and saves learned remotes to NVS. (e.g. TVs, air conditioners, etc.)
   * `lcd` - Runs `lcd_task`: drives the ST7789 display over SPI and renders every LVGL screen - menus, homescreen animations, games, tools, and settings.
-  * `lora` - Runs `lora_task`: drives the SX1262 transceiver (via `sx126x`) for both the encrypted PolyPlug outlet protocol and [Meshtastic](https://meshtastic.org/) mesh messaging.
+  * `lora` - Runs `lora_task`: drives the SX1262 transceiver (via `sx126x`) for the encrypted PolyPlug outlet protocol and [Meshtastic](https://meshtastic.org/) or [MeshCore](https://github.com/meshcore-dev/meshcore) mesh messaging.
   * `lvgl` - The [LVGL](https://lvgl.io/) graphics library used to build the on-screen UI.
   * `sx126x` - Semtech's SX126x driver/HAL for the LoRa transceiver, used by `lora`.
   * `wifi` - Runs `wifi_task`: station/AP connectivity, MQTT, 802.11 sniffing, over-the-air firmware updates, and the Wi-Fi config portals.

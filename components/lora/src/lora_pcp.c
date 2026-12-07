@@ -136,20 +136,22 @@ esp_err_t lora_pcp_save_sf_nvs(uint8_t sf)
 //               freq = start + 0.125 + slot*0.25 (BW 250 kHz, spacing 0 in every region).
 //               Band edges mirror meshtastic/firmware RadioInterface.cpp.
 // Cal band    = the SX1262 standard image-cal band containing the region (902-928 or 863-870).
+// Mesh band   = Meshtastic region freqStart/freqEnd (RadioInterface.cpp); MeshCore channels must fit too.
+// Duty        = Meshtastic region dutyCycle over a rolling hour: EU_868 and TH are 10%, the rest 100%.
 // Note: TW and TH share the same 920-925 MHz band, so identical frequencies are intentional.
 static const lora_region_params_t region_params[LORA_REGION_COUNT] = {
-	//                    name   full name         PCP carrier  LongFast slot cal img  LCD freq       LCD band
-	[LORA_REGION_US]  = { "US",  "United States",  915000000UL, 906875000UL, 902, 928, "915 MHz",    "902-928 MHz" },     // 902-928, n=104, slot 19
-	[LORA_REGION_EU]  = { "EU",  "Europe",         869500000UL, 869525000UL, 863, 870, "869.5 MHz",  "863-870 MHz" },     // EU_868 869.4-869.65 sub-band, n=1, slot 0
-	[LORA_REGION_ANZ] = { "ANZ", "Australia/NZ",   921500000UL, 919875000UL, 902, 928, "921.5 MHz",  "915-928 MHz" },     // 915-928, n=52, slot 19
-	[LORA_REGION_IN]  = { "IN",  "India",          866000000UL, 865875000UL, 863, 870, "866 MHz",    "865-867 MHz" },     // 865-867, n=8, slot 3
-	[LORA_REGION_KR]  = { "KR",  "South Korea",    921500000UL, 922875000UL, 902, 928, "921.5 MHz",  "920-923 MHz" },     // 920-923, n=12, slot 11
-	[LORA_REGION_JP]  = { "JP",  "Japan",          922000000UL, 923375000UL, 902, 928, "922 MHz",    "920.5-923.5 MHz" }, // 920.5-923.5, n=12, slot 11
-	[LORA_REGION_TW]  = { "TW",  "Taiwan",         922500000UL, 923875000UL, 902, 928, "922.5 MHz",  "920-925 MHz" },     // 920-925, n=20, slot 15
-	[LORA_REGION_RU]  = { "RU",  "Russia",         868950000UL, 869075000UL, 863, 870, "868.95 MHz", "868.7-869.2 MHz" }, // 868.7-869.2, n=2, slot 1
-	[LORA_REGION_TH]  = { "TH",  "Thailand",       922500000UL, 923875000UL, 902, 928, "922.5 MHz",  "920-925 MHz" },     // 920-925, n=20, slot 15
-	[LORA_REGION_SG]  = { "SG",  "Singapore",      921000000UL, 917875000UL, 902, 928, "921 MHz",    "917-925 MHz" },     // SG_923 917-925, n=32, slot 3
-	[LORA_REGION_MY]  = { "MY",  "Malaysia",       921500000UL, 922875000UL, 902, 928, "921.5 MHz",  "919-924 MHz" },     // MY_919 919-924, n=20, slot 15
+	//                    name   full name         PCP carrier  LongFast slot cal img  LCD freq       LCD band       mesh band lo  mesh band hi duty%
+	[LORA_REGION_US]  = { "US",  "United States",  915000000UL, 906875000UL, 902, 928, "915 MHz",    "902-928 MHz", 902000000UL, 928000000UL, 100 },     // 902-928, n=104, slot 19
+	[LORA_REGION_EU]  = { "EU",  "Europe",         869500000UL, 869525000UL, 863, 870, "869.5 MHz",  "863-870 MHz", 869400000UL, 869650000UL,  10 },     // EU_868 869.4-869.65 sub-band, n=1, slot 0
+	[LORA_REGION_ANZ] = { "ANZ", "Australia/NZ",   921500000UL, 919875000UL, 902, 928, "921.5 MHz",  "915-928 MHz", 915000000UL, 928000000UL, 100 },     // 915-928, n=52, slot 19
+	[LORA_REGION_IN]  = { "IN",  "India",          866000000UL, 865875000UL, 863, 870, "866 MHz",    "865-867 MHz", 865000000UL, 867000000UL, 100 },     // 865-867, n=8, slot 3
+	[LORA_REGION_KR]  = { "KR",  "South Korea",    921500000UL, 922875000UL, 902, 928, "921.5 MHz",  "920-923 MHz", 920000000UL, 923000000UL, 100 },     // 920-923, n=12, slot 11
+	[LORA_REGION_JP]  = { "JP",  "Japan",          922000000UL, 923375000UL, 902, 928, "922 MHz",    "920.5-923.5 MHz", 920500000UL, 923500000UL, 100 }, // 920.5-923.5, n=12, slot 11
+	[LORA_REGION_TW]  = { "TW",  "Taiwan",         922500000UL, 923875000UL, 902, 928, "922.5 MHz",  "920-925 MHz", 920000000UL, 925000000UL, 100 },     // 920-925, n=20, slot 15
+	[LORA_REGION_RU]  = { "RU",  "Russia",         868950000UL, 869075000UL, 863, 870, "868.95 MHz", "868.7-869.2 MHz", 868700000UL, 869200000UL, 100 }, // 868.7-869.2, n=2, slot 1
+	[LORA_REGION_TH]  = { "TH",  "Thailand",       922500000UL, 923875000UL, 902, 928, "922.5 MHz",  "920-925 MHz", 920000000UL, 925000000UL,  10 },     // 920-925, n=20, slot 15
+	[LORA_REGION_SG]  = { "SG",  "Singapore",      921000000UL, 917875000UL, 902, 928, "921 MHz",    "917-925 MHz", 917000000UL, 925000000UL, 100 },     // SG_923 917-925, n=32, slot 3
+	[LORA_REGION_MY]  = { "MY",  "Malaysia",       921500000UL, 922875000UL, 902, 928, "921.5 MHz",  "919-924 MHz", 919000000UL, 924000000UL, 100 },     // MY_919 919-924, n=20, slot 15
 };
 
 const lora_region_params_t *lora_region_get_params(lora_region_t region)

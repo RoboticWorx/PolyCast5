@@ -13,7 +13,6 @@
 #include "misc/lv_timer.h"
 #include "portmacro.h"
 #include "widgets/label/lv_label.h"
-#include "widgets/switch/lv_switch.h"
 
 #include "nvs.h"
 #include "esp_log.h"
@@ -22,7 +21,8 @@
 #include "lcd_text_input.h"
 #include "lora_task.h"
 #include "lora_pcp.h"
-#include "lora_meshtastic_portal.h"
+#include "lora_mesh.h"
+#include "lora_mesh_portal.h"
 #include "gpio_task.h"
 #include "lcd_utils.h"
 #include "wifi_task.h"
@@ -50,7 +50,7 @@
 #define LORA_PAIR_FAIL_SHOW_MS 2500 // How long the 'Pairing failed' notice shows
 
 lora_menu_t lora_menu = {
-    .options = {"Add PolyPlug", "Meshtastic: OFF"},
+    .options = {"Add PolyPlug", "Mesh: Off"}, // [1] set from the saved mode in lcd_lora_setup_page
     .keys = {},
     .size = LORA_NUM_STATIC_OPTS,
     .index = 0,
@@ -85,13 +85,19 @@ static bool lora_menu_overwrite = false;
 
 void lcd_lora_setup_page(ui_menu_t *ui_menu, lora_menu_t *menu)
 {
-    // Update Meshtastic option text if not rebuilding for away subpage
+    // Show the saved mesh mode on its button if not rebuilding for away subpage
+    // NVS, not g_lora_mesh_mode: this runs at boot before lora_task_create sets it; a change reboots
     if (ui_menu->page != LORA_AWAY_SUBPAGE) {
-        bool meshtastic_enabled = lora_meshtastic_portal_enabled_load_nvs();
-        if (meshtastic_enabled) {
-            menu->options[1] = "Meshtastic: ON";
-        } else {
-            menu->options[1] = "Meshtastic: OFF";
+        switch (lora_mesh_mode_load_nvs()) {
+        case LORA_MESH_MESHCORE:
+            menu->options[1] = "Mesh: MeshCore";
+            break;
+        case LORA_MESH_MESHTASTIC:
+            menu->options[1] = "Mesh: Meshtastic";
+            break;
+        default:
+            menu->options[1] = "Mesh: Off";
+            break;
         }
     }
 
@@ -453,19 +459,33 @@ void lcd_lora_add_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora
     }
 }
 
-void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_menu)
+// Show the pending mesh choice in the pill; RIGHT (arrow shown) confirms only a change
+static void lora_mesh_show_choice(lv_obj_t *mode_lbl, lv_obj_t *hint_lbl, lv_obj_t *arrow_right,
+                                  lora_mesh_mode_t pending, lora_mesh_mode_t loaded)
 {
-    #define MESHTASTIC_ADD_Y_OFFSET 40
+    lv_label_set_text(mode_lbl, lora_mesh_mode_name(pending));
+
+    if (pending != loaded) {
+        lv_label_set_text(hint_lbl, "Press RIGHT to confirm.");
+        lv_obj_remove_flag(arrow_right, LV_OBJ_FLAG_HIDDEN); // Show right arrow
+    } else {
+        lv_label_set_text(hint_lbl, "Press select to change.");
+        lv_obj_add_flag(arrow_right, LV_OBJ_FLAG_HIDDEN); // Hide right arrow
+    }
+}
+
+void lcd_lora_mesh_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_t *lora_menu)
+{
+    #define LORA_MESH_Y_OFFSET 40
 
     // Statics
     static bool init = false;
-    static bool meshtastic_enabled = false; // Toggle state (visual only for now); persists across page visits
-    static bool meshtastic_was_loaded = false; // Flag for if meshtastic was loaded
+    static lora_mesh_mode_t loaded_mode = LORA_MESH_OFF; // Saved mode, in effect this boot
+    static lora_mesh_mode_t pending_mode = LORA_MESH_OFF; // Shown in the pill; saved on RIGHT
     static lv_obj_t *cont = NULL;
-    static lv_obj_t *toggle_hint_lbl = NULL;
-    static lv_obj_t *toggle_row = NULL;
-    static lv_obj_t *toggle_sw = NULL;
-    static lv_obj_t *toggle_state_lbl = NULL;
+    static lv_obj_t *hint_lbl = NULL;
+    static lv_obj_t *mode_pill = NULL;
+    static lv_obj_t *mode_lbl = NULL;
     static lv_obj_t *intro_lbl = NULL;
     static lv_obj_t *join_lbl = NULL;
     static lv_obj_t *wifi_creds_lbl = NULL;
@@ -474,6 +494,9 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
     static lv_obj_t *ending_lbl = NULL;
 
     if (!init) {
+        loaded_mode = lora_mesh_mode_load_nvs();
+        pending_mode = loaded_mode;
+
         // Create a scrollable container for the instructions
         cont = lv_obj_create(ACTIVE_SCR);
         lv_obj_set_size(cont, 210, 106);
@@ -488,62 +511,49 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
         lv_obj_set_scroll_dir(cont, LV_DIR_VER);
         lv_obj_set_style_pad_all(cont, 10, LV_PART_MAIN | LV_STATE_DEFAULT); // Padding for content
 
-        // "Press select to toggle" hint (replaces the old title)
-        toggle_hint_lbl = lv_label_create(cont);
-        lv_label_set_text(toggle_hint_lbl, "Press select to toggle.");
-        lv_obj_set_style_text_font(toggle_hint_lbl, &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_color(toggle_hint_lbl, user_secondary_color, 0);
-        lv_obj_align(toggle_hint_lbl, LV_ALIGN_TOP_MID, 0, 0);
+        // Select/confirm hint (replaces the old title)
+        hint_lbl = lv_label_create(cont);
+        lv_label_set_text(hint_lbl, "Press select to change.");
+        lv_obj_set_style_text_font(hint_lbl, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(hint_lbl, user_secondary_color, 0);
+        lv_obj_align(hint_lbl, LV_ALIGN_TOP_MID, 0, 0);
 
-        // Centered row holding the toggle switch and its ON/OFF label
-        toggle_row = lv_obj_create(cont);
-        lv_obj_set_size(toggle_row, 150, 28);
-        lv_obj_set_style_bg_color(toggle_row, user_primary_color, LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_border_width(toggle_row, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_pad_all(toggle_row, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_pad_column(toggle_row, 0, LV_PART_MAIN | LV_STATE_DEFAULT); // No default flex gap; spacing set via switch margin
-        lv_obj_set_scrollbar_mode(toggle_row, LV_SCROLLBAR_MODE_OFF);
-        lv_obj_set_flex_flow(toggle_row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(toggle_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_align_to(toggle_row, toggle_hint_lbl, LV_ALIGN_OUT_BOTTOM_MID, 0, 2);
+        // Centered pill showing the pending mode; 150 px holds "Meshtastic" (~100 px) in montserrat_18
+        mode_pill = lv_obj_create(cont);
+        lv_obj_set_size(mode_pill, 150, 30);
+        lv_obj_set_style_bg_color(mode_pill, user_secondary_color, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_border_width(mode_pill, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_radius(mode_pill, LV_RADIUS_CIRCLE, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_pad_all(mode_pill, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_scrollbar_mode(mode_pill, LV_SCROLLBAR_MODE_OFF);
+        lv_obj_align_to(mode_pill, hint_lbl, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);
 
-        // Toggle switch (styled by the default LVGL theme, like the settings toggles)
-        toggle_sw = lv_switch_create(toggle_row);
-        lv_obj_set_size(toggle_sw, 44, 24);
-        lv_obj_set_style_margin_right(toggle_sw, 4, LV_PART_MAIN | LV_STATE_DEFAULT);
+        // Mode name inside the pill
+        mode_lbl = lv_label_create(mode_pill);
+        lv_obj_set_style_text_font(mode_lbl, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_color(mode_lbl, user_primary_color, 0);
+        lv_obj_center(mode_lbl);
 
-        // ON/OFF state label next to the switch
-        toggle_state_lbl = lv_label_create(toggle_row);
-        lv_obj_set_style_text_font(toggle_state_lbl, &lv_font_montserrat_18, 0);
-        lv_obj_set_style_text_color(toggle_state_lbl, user_secondary_color, 0);
-
-        // Sync the switch and label to the persisted state
-        meshtastic_enabled = lora_meshtastic_portal_enabled_load_nvs();
-        if (meshtastic_enabled) {
-            lv_obj_add_state(toggle_sw, LV_STATE_CHECKED);
-            lv_label_set_text(toggle_state_lbl, "ON");
-            meshtastic_was_loaded = true; // Loaded meshtastic
-        } else {
-            lv_obj_remove_state(toggle_sw, LV_STATE_CHECKED);
-            lv_label_set_text(toggle_state_lbl, "OFF");
-            meshtastic_was_loaded = false;
-        }
-
-        // Intro / explanation label (scrollable if text is long)
+        // Intro / explanation label for the loaded mode (scrollable if text is long)
         intro_lbl = lv_label_create(cont);
         lv_label_set_long_mode(intro_lbl, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(intro_lbl, lv_pct(100)); // Full width for wrapping
         lv_obj_set_style_text_font(intro_lbl, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(intro_lbl, user_secondary_color, 0);
-        lv_obj_align_to(intro_lbl, toggle_row, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
-        if (meshtastic_enabled) {
+        lv_obj_align_to(intro_lbl, mode_pill, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
+        if (loaded_mode == LORA_MESH_MESHTASTIC) {
             const char *intro_text =
                 "Press the down arrow to scroll.\n\nMeshtastic is an open-source, long-range mesh network that lets devices "
                 "text and share data over LoRa radio, no internet needed.";
             lv_label_set_text(intro_lbl, intro_text);
+        } else if (loaded_mode == LORA_MESH_MESHCORE) {
+            const char *intro_text =
+                "Press the down arrow to scroll.\n\nMeshCore is an open-source, lightweight LoRa mesh for off-grid "
+                "text and direct messages, no internet needed.";
+            lv_label_set_text(intro_lbl, intro_text);
         } else {
             const char *intro_text =
-                "Enable Meshtastic, press RIGHT, then come back.";
+                "Choose MeshCore or Meshtastic, press RIGHT, then come back.";
             lv_label_set_text(intro_lbl, intro_text);
         }
 
@@ -564,7 +574,7 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
         lv_obj_set_style_text_color(wifi_creds_lbl, user_secondary_color, 0);
         lv_obj_align_to(wifi_creds_lbl, join_lbl, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
         lv_label_set_text_fmt(wifi_creds_lbl, "%s\nPass: %s",
-                lora_meshtastic_portal_get_ssid(), lora_meshtastic_portal_get_pass());
+                lora_mesh_portal_get_ssid(), lora_mesh_portal_get_pass());
 
         // Middle label
         middle_lbl = lv_label_create(cont);
@@ -583,7 +593,7 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
         lv_obj_set_style_text_font(wifi_ip_lbl, &lv_font_montserrat_24, 0);
         lv_obj_set_style_text_color(wifi_ip_lbl, user_secondary_color, 0);
         lv_obj_align_to(wifi_ip_lbl, middle_lbl, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
-        lv_label_set_text_fmt(wifi_ip_lbl, "%s", lora_meshtastic_portal_get_ip());
+        lv_label_set_text_fmt(wifi_ip_lbl, "%s", lora_mesh_portal_get_ip());
 
         // Ending label
         ending_lbl = lv_label_create(cont);
@@ -596,8 +606,8 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
                 "Then follow the on-screen instructions. "
                 "DO NOT exit this page until you're done!");
 
-        // Hide join instructions until Meshtastic is enabled
-        if (!meshtastic_enabled) {
+        // Join instructions only while a mesh is active
+        if (loaded_mode == LORA_MESH_OFF) {
             lv_obj_add_flag(join_lbl, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(wifi_creds_lbl, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(middle_lbl, LV_OBJ_FLAG_HIDDEN);
@@ -605,9 +615,11 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
             lv_obj_add_flag(ending_lbl, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_timer_handler();
-            // Start SoftAP and web portal
-            xEventGroupSetBits(xWiFiPortalEventGroup, WIFI_PORTAL_MESHTASTIC_START_BIT);
+            // Start SoftAP and web portal for the active mesh
+            xEventGroupSetBits(xWiFiPortalEventGroup, WIFI_PORTAL_LORA_MESH_START_BIT);
         }
+
+        lora_mesh_show_choice(mode_lbl, hint_lbl, ui_menu->arrow_right, pending_mode, loaded_mode);
 
         lv_timer_handler();
 
@@ -615,38 +627,16 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
     }
 
     if (ui_btns->up_btn == 1) {
-        lv_obj_scroll_by_bounded(cont, 0, MESHTASTIC_ADD_Y_OFFSET, LV_ANIM_ON);
+        lv_obj_scroll_by_bounded(cont, 0, LORA_MESH_Y_OFFSET, LV_ANIM_ON);
     } else if (ui_btns->down_btn == 1) {
-        lv_obj_scroll_by_bounded(cont, 0, -MESHTASTIC_ADD_Y_OFFSET, LV_ANIM_ON);
-    } else if (ui_btns->select_btn == 1) { // Toggle Meshtastic on/off (visual only for now)
-        meshtastic_enabled = !meshtastic_enabled;
-        if (meshtastic_enabled) {
-            lv_obj_add_state(toggle_sw, LV_STATE_CHECKED);
-
-            lv_label_set_text(toggle_state_lbl, "ON");
-            if (meshtastic_was_loaded) {
-                lv_label_set_text(toggle_hint_lbl, "Press select to toggle.");
-                lv_obj_add_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN); // Hide right arrow
-            } else {
-                lv_label_set_text(toggle_hint_lbl, "PRESS RIGHT to confirm.");
-                lv_obj_remove_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN); // Show right arrow
-            }
-        } else {
-            lv_obj_remove_state(toggle_sw, LV_STATE_CHECKED);
-
-            lv_label_set_text(toggle_state_lbl, "OFF");
-            if (meshtastic_was_loaded) {
-                lv_label_set_text(toggle_hint_lbl, "PRESS RIGHT to confirm.");
-                lv_obj_remove_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN); // Show right arrow
-            } else {
-                lv_label_set_text(toggle_hint_lbl, "Press select to toggle.");
-                lv_obj_add_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN); // Hide right arrow
-            }
-        }
-    } else if (ui_btns->right_btn && ((meshtastic_enabled && !meshtastic_was_loaded) || 
-            (!meshtastic_enabled && meshtastic_was_loaded))) { // When right arrow showing
+        lv_obj_scroll_by_bounded(cont, 0, -LORA_MESH_Y_OFFSET, LV_ANIM_ON);
+    } else if (ui_btns->select_btn == 1) { // Cycle Off -> MeshCore -> Meshtastic (UI order, not the NVS values)
+        pending_mode = (pending_mode == LORA_MESH_OFF)      ? LORA_MESH_MESHCORE :
+                       (pending_mode == LORA_MESH_MESHCORE) ? LORA_MESH_MESHTASTIC : LORA_MESH_OFF;
+        lora_mesh_show_choice(mode_lbl, hint_lbl, ui_menu->arrow_right, pending_mode, loaded_mode);
+    } else if (ui_btns->right_btn && pending_mode != loaded_mode) { // When right arrow showing
         // Turn off web portal
-        xEventGroupClearBits(xWiFiPortalEventGroup, WIFI_PORTAL_MESHTASTIC_START_BIT);
+        xEventGroupClearBits(xWiFiPortalEventGroup, WIFI_PORTAL_LORA_MESH_START_BIT);
 
         // Hide arrows
         lv_obj_add_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN);
@@ -659,25 +649,27 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
 
         // Reset statics
         cont = NULL;
-        toggle_hint_lbl = toggle_row = toggle_sw = toggle_state_lbl = NULL;
+        hint_lbl = mode_pill = mode_lbl = NULL;
         intro_lbl = join_lbl = wifi_creds_lbl = middle_lbl = wifi_ip_lbl = ending_lbl = NULL;
         init = false;
 
-        // Persist the toggle state so it survives a reboot
-        lora_meshtastic_portal_enabled_save_nvs(meshtastic_enabled);
+        // Persist the choice; lora_task applies it at boot
+        if (lora_mesh_mode_save_nvs(pending_mode) != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to save LoRa mesh mode");
+        }
 
         // Confirmation text
         lv_obj_t *lbl_rst = lv_label_create(ACTIVE_SCR);
         lv_obj_set_style_text_align(lbl_rst, LV_TEXT_ALIGN_CENTER, 0);
         lcd_format_label(lbl_rst, "Saving config...\nDevice will restart.", user_secondary_color,
                 &lv_font_montserrat_20, LV_ALIGN_CENTER, 0, 0);
-        lv_timer_handler();
+        lv_refr_now(NULL); // Render now (lv_timer_handler only refreshes every LV_DEF_REFR_PERIOD)
         vTaskDelay(pdMS_TO_TICKS(1000));
-        
+
         esp_restart();
     } else if (ui_btns->left_btn) { // Go back
         // Turn off web portal
-        xEventGroupClearBits(xWiFiPortalEventGroup, WIFI_PORTAL_MESHTASTIC_START_BIT);
+        xEventGroupClearBits(xWiFiPortalEventGroup, WIFI_PORTAL_LORA_MESH_START_BIT);
 
         // Hide right arrow
         lv_obj_add_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN);
@@ -687,7 +679,7 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
 
         // Reset statics
         cont = NULL;
-        toggle_hint_lbl = toggle_row = toggle_sw = toggle_state_lbl = NULL;
+        hint_lbl = mode_pill = mode_lbl = NULL;
         intro_lbl = join_lbl = wifi_creds_lbl = middle_lbl = wifi_ip_lbl = ending_lbl = NULL;
         init = false;
 
@@ -698,7 +690,7 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
         ui_menu->page = LORA_PAGE;
     } else if (ui_btns->home_btn || ui_btns->pwr_btn) { // Home or power off
         // Turn off web portal
-        xEventGroupClearBits(xWiFiPortalEventGroup, WIFI_PORTAL_MESHTASTIC_START_BIT);
+        xEventGroupClearBits(xWiFiPortalEventGroup, WIFI_PORTAL_LORA_MESH_START_BIT);
 
         // Hide right arrow
         lv_obj_add_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN);
@@ -708,7 +700,7 @@ void lcd_lora_meshtastic_page(ui_btns_t *ui_btns, ui_menu_t *ui_menu, lora_menu_
 
         // Reset statics
         cont = NULL;
-        toggle_hint_lbl = toggle_row = toggle_sw = toggle_state_lbl = NULL;
+        hint_lbl = mode_pill = mode_lbl = NULL;
         intro_lbl = join_lbl = wifi_creds_lbl = middle_lbl = wifi_ip_lbl = ending_lbl = NULL;
         init = false;
 
@@ -962,7 +954,7 @@ static void prompt_name_or_del(ui_menu_t *ui_menu, lora_menu_t *lora_menu)
             lv_obj_delete(lbl_del);
             lv_obj_delete(lbl_ins);
                         
-            // Don't allow renaming the static entries ("Add PolyPlug", "Meshtastic")
+            // Don't allow renaming the static entries ("Add PolyPlug", "Mesh: <mode>")
             if (lora_menu->index < LORA_NUM_STATIC_OPTS) {
                 // Show right arrow
                 lv_obj_remove_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN);
@@ -1002,7 +994,7 @@ static void prompt_name_or_del(ui_menu_t *ui_menu, lora_menu_t *lora_menu)
             // Get user entry to remove
             int del_idx = lora_menu->index;     
             
-            // Can't be a static entry ("Add PolyPlug", "Meshtastic")
+            // Can't be a static entry ("Add PolyPlug", "Mesh: <mode>")
             if (del_idx < LORA_NUM_STATIC_OPTS) {
                 // Show right arrow
                 lv_obj_remove_flag(ui_menu->arrow_right, LV_OBJ_FLAG_HIDDEN);

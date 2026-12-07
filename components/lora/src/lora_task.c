@@ -14,10 +14,16 @@
 #include "lora_task.h"
 #include "lora_pcp.h"
 #include "lora_radio.h"
+#include "lora_mesh.h"
+#include "lora_mesh_portal.h"
 #include "lora_meshtastic.h"
-#include "lora_meshtastic_portal.h"
+#include "lora_meshcore.h"
 
 #define MAX_RETRIES 2
+
+// lora_task stack in bytes: MeshCore's run loop needs the Ed25519 verify chain + PSA
+#define LORA_TASK_STACK          (1024 * 3) // PCP and Meshtastic
+#define LORA_TASK_STACK_MESHCORE (1024 * 8)
 
 // TX/ACK watchdog: longest SF12 command TX (~3 s airtime) + 2 s receipt RX + margin
 #define LORA_TX_WATCHDOG_MS 10000
@@ -151,11 +157,10 @@ static void lora_task(void *pvParameters)
     }
     configASSERT(xLoraReceiptQueue);
     
-    // Load (or generate) the Meshtastic web portal password
-    lora_meshtastic_portal_pass_init();
+    // Load (or generate) the mesh web portal password
+    lora_mesh_portal_pass_init();
 
-    // Set global meshtastic enabled flag
-    g_meshtastic_mode = lora_meshtastic_portal_enabled_load_nvs();
+    // g_lora_mesh_mode is set by lora_task_create() and fixed until the next restart
 
     // Create the LoRa event handler task
     if (xTaskCreate(lora_event_handler_task, "lora_event_handler", 1024 * 3, NULL, POLYCAST5_PRIORITY_INTERRUPT, NULL) != pdPASS) {
@@ -181,14 +186,15 @@ static void lora_task(void *pvParameters)
     lora_region_t lora_region = lora_pcp_load_region_nvs();
     const lora_region_params_t *region_params = lora_region_get_params(lora_region);
 
-    // Mode-dependent PHY: PCP defaults above, or Meshtastic LongFast below
+    // Mode-dependent PHY: PCP defaults above, or the active mesh's persisted radio config
     uint32_t rf_freq = region_params->pcp_freq_hz; // PCP frequency
     uint8_t lora_sync_word = 0x62; // PCP sync word
-    if (g_meshtastic_mode) {
-        // Region picks the LongFast slot to match the antenna
+    if (g_lora_mesh_mode == LORA_MESH_MESHTASTIC) {
         lora_meshtastic_get_radio_params(&lora_mod_params, &lora_pkt_params, &rf_freq, &lora_sync_word, lora_region);
+    } else if (g_lora_mesh_mode == LORA_MESH_MESHCORE) {
+        lora_meshcore_get_radio_params(&lora_mod_params, &lora_pkt_params, &rf_freq, &lora_sync_word, lora_region);
     } else {
-        // Apply the user-selected spreading factor (PCP mode only; Meshtastic sets its own SF above)
+        // Apply the user-selected spreading factor (PCP mode only; a mesh sets its own SF above)
         uint8_t user_sf = lora_pcp_load_sf_nvs();
         lora_mod_params.sf = (sx126x_lora_sf_t)user_sf;
         lora_mod_params.ldro = (user_sf > SX126X_LORA_SF10) ? 1 : 0; // LDRO required for SF11/SF12 at BW125
@@ -274,11 +280,14 @@ static void lora_task(void *pvParameters)
 
     // sx126x_set_rx_tx_fallback_mode // Default is RC standby
 
-    /*status = sx126x_cfg_rx_boosted(
-        NULL, true); // More sensitive RX at cost of more power
-    if (status != SX126X_STATUS_OK) {
-        ESP_LOGE(TAG, "Failed to configure RX boost mode");
-    }*/
+    // Mesh modes: RX boosted gain, the MeshCore companion and Meshtastic default (more
+    // sensitive RX at the cost of more power); PCP keeps the default gain
+    if (g_lora_mesh_mode != LORA_MESH_OFF) {
+        status = sx126x_cfg_rx_boosted(NULL, true);
+        if (status != SX126X_STATUS_OK) {
+            ESP_LOGE(TAG, "Failed to configure RX boost mode");
+        }
+    }
 
     status = sx126x_set_lora_mod_params(NULL, &lora_mod_params);
     if (status != SX126X_STATUS_OK) {
@@ -314,6 +323,13 @@ static void lora_task(void *pvParameters)
         sx126x_clear_device_errors(NULL);
     }
 
+    // A mesh module's mutexes/queues must exist before DIO1 can reach its IRQ handler (init is idempotent)
+    if (g_lora_mesh_mode == LORA_MESH_MESHTASTIC) {
+        lora_meshtastic_init();
+    } else if (g_lora_mesh_mode == LORA_MESH_MESHCORE) {
+        lora_meshcore_init();
+    }
+
     // Set up DIO1 interrupt for RX
     gpio_config_t io_conf = {
         .pin_bit_mask = (1ULL << SX126X_DIO1_PIN),
@@ -325,9 +341,11 @@ static void lora_task(void *pvParameters)
     gpio_config(&io_conf);
     gpio_isr_handler_add(SX126X_DIO1_PIN, dio1_isr_handler, NULL);
 
-    // Meshtastic mode runs its own loop (continuous RX + text/NodeInfo TX) and never returns if true
-    if (g_meshtastic_mode) {
+    // A mesh runs its own loop (RX + text/announce TX) and never returns
+    if (g_lora_mesh_mode == LORA_MESH_MESHTASTIC) {
         lora_meshtastic_run();
+    } else if (g_lora_mesh_mode == LORA_MESH_MESHCORE) {
+        lora_meshcore_run();
     }
 
     lora_pcp_load_msg_id_nvs(); // Load persisted msg_id counter
@@ -436,8 +454,11 @@ static void lora_event_handler_task(void *pvParameters)
             uint16_t irq_flags = 0;
             sx126x_get_irq_status(NULL, &irq_flags);
 
-            if (g_meshtastic_mode) {
+            if (g_lora_mesh_mode == LORA_MESH_MESHTASTIC) {
                 lora_meshtastic_handle_irq(irq_flags);
+                continue;
+            } else if (g_lora_mesh_mode == LORA_MESH_MESHCORE) {
+                lora_meshcore_handle_irq(irq_flags);
                 continue;
             }
 
@@ -521,8 +542,8 @@ static void lora_event_handler_task(void *pvParameters)
 
 void lora_task_abort_pending(void)
 {
-    if (g_meshtastic_mode) {
-        return;
+    if (g_lora_mesh_mode != LORA_MESH_OFF) {
+        return; // A mesh owns the radio; the sleep path idles it via lora_mesh_listen_stop()
     }
 
     // Idle the radio first so no further DIO1 IRQs can re-set the flags
@@ -544,11 +565,11 @@ void lora_task_abort_pending(void)
 
 void lora_task_resume_after_sleep(void)
 {
-    if (g_meshtastic_mode) {
+    if (g_lora_mesh_mode != LORA_MESH_OFF) {
         // The sleep path already ended the portal session via
-        // lora_meshtastic_listen_stop(), so this only re-arms continuous RX in
+        // lora_mesh_listen_stop(), so this only re-arms continuous RX in
         // the unexpected case a session is still marked active
-        lora_meshtastic_resume_rx();
+        lora_mesh_resume_rx();
     }
     // PCP idles the radio in the standby left by lora_task_abort_pending() and
     // re-enters RX/TX on the next command, so that standby is the correct woken
@@ -558,8 +579,12 @@ void lora_task_resume_after_sleep(void)
 // Function to create the LoRa task
 void lora_task_create(void)
 {
+    // Mesh mode for this boot; picks the stack (main.c initialises NVS before this runs)
+    g_lora_mesh_mode = lora_mesh_mode_load_nvs();
+    uint32_t stack = (g_lora_mesh_mode == LORA_MESH_MESHCORE) ? LORA_TASK_STACK_MESHCORE : LORA_TASK_STACK;
+
     // Create the LoRa task
-    if (xTaskCreate(lora_task, "lora_task", 1024 * 3, NULL, POLYCAST5_PRIORITY_MEDIUM, NULL) != pdPASS) {
+    if (xTaskCreate(lora_task, "lora_task", stack, NULL, POLYCAST5_PRIORITY_MEDIUM, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Failed to start lora_task");
     }
 }

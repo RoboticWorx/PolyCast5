@@ -79,6 +79,9 @@ typedef struct {
     uint16_t    cal_img_mhz_max;
     const char *ui_freq;         // LCD region page: PCP carrier label, e.g. "915 MHz"
     const char *ui_band;         // LCD region page: legal band label, e.g. "902-928 MHz"
+    uint32_t    band_lo_hz;      // Mesh band edges (Meshtastic region freqStart/freqEnd); MeshCore
+    uint32_t    band_hi_hz;      // channels must also fit inside them
+    uint8_t     duty_pct;        // Regulatory duty cycle over a rolling hour (100 = unlimited)
 } lora_region_params_t;
 
 /**
